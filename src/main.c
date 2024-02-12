@@ -2,6 +2,8 @@
 
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"
+#include "pico/multicore.h"
+
 #include "hardware/adc.h"
 #include "hardware/pwm.h"
 #include "hardware/spi.h"
@@ -40,33 +42,77 @@ const uint MOTOR_B_PWM = 21;
 
 const uint BUTTON_START = 22;
 
-void set_led_mux(uint8_t channel) {
-    uint32_t value = ((channel & 0x3) << 2) | ((channel & 0xC0) >> 2);
-    gpio_put_masked(
-            (1UL << LED_MUX_S3) | (1UL << LED_MUX_S2) | (1UL << LED_MUX_S1) | (1UL << LED_MUX_S0),
-            value);
+void set_led_mux(uint32_t channel) {
+    gpio_put_masked(0xf, ((channel & 0xCUL) >> 2UL) | ((channel & 0x3UL) << 2UL));
+}
+
+uint8_t read_led_register(uint8_t idx) {
+    const uint8_t cmd[] = {(idx << 1) | 0x01, 0xff};
+    gpio_put(LED_CS_N, false);
+    spi_write_blocking(imu_led_spi, cmd, sizeof cmd);
+    gpio_put(LED_CS_N, true);
+
+    uint8_t data[] = {0, 0};
+    gpio_put(LED_CS_N, false);
+    spi_read_blocking(imu_led_spi, 0xff, data, sizeof data);
+    gpio_put(LED_CS_N, true);
+
+    return data[1];
+}
+
+void write_led_register(uint8_t idx, uint8_t value) {
+    const uint8_t cmd[] = {idx << 1, value};
+    gpio_put(LED_CS_N, false);
+    spi_write_blocking(imu_led_spi, cmd, sizeof cmd);
+    gpio_put(LED_CS_N, true);
+}
+
+void dump_registers() {
+    for (uint8_t r = 0; r < 0x46; r++) {
+        uint8_t v = read_led_register(r);
+        printf("register %02xh = %02xh\n", r, v);
+    }
+}
+
+void init_leds() {
+    // Set current limit on all LEDs to full IREF (~48 mA)
+    write_led_register(0x41, 0xff);
+}
+
+void set_led(uint8_t l) {
+    uint32_t v = 1UL << (l*2);
+    uint8_t *pv = (uint8_t*) &v;
+    for (uint8_t i = 0; i < 4; i++) {
+        write_led_register(2 + i, pv[i]);
+    }
+}
+
+void on_leds() {
+    for (uint8_t i = 0; i < 4; i++) {
+        write_led_register(2 + i, 0x55);
+    }
+}
+
+void off_leds() {
+    for (uint8_t i = 0; i < 4; i++) {
+        write_led_register(2 + i, 0);
+    }
 }
 
 void setup_io() {
+    // Phototransistors
+    adc_init();
+    adc_gpio_init(LED_MUX_OUT);
+    adc_select_input(0);
+
+    gpio_init_mask(0x0F);
+    gpio_set_dir_out_masked(0x0F);
+    set_led_mux(0);
+
     // Buttons
     gpio_init(BUTTON_START);
     gpio_set_dir(BUTTON_START, false);
     gpio_set_pulls(BUTTON_START, true, false);
-
-    // Phototransistors
-    gpio_init(LED_MUX_S0);
-    gpio_set_dir(LED_MUX_S0, true);
-    gpio_init(LED_MUX_S1);
-    gpio_set_dir(LED_MUX_S1, true);
-    gpio_init(LED_MUX_S2);
-    gpio_set_dir(LED_MUX_S2, true);
-    gpio_init(LED_MUX_S3);
-    gpio_set_dir(LED_MUX_S3, true);
-    set_led_mux(0);
-
-    adc_init();
-    adc_gpio_init(LED_MUX_OUT);
-    adc_select_input(0);
 
     // Battery Charger
     gpio_init(BATTERY_CHARGER_CHG_N);
@@ -78,14 +124,10 @@ void setup_io() {
     gpio_put(BATTERY_CHARGER_EN, false);
 
     // IMU
-    gpio_init(IMU_INT1);
-    gpio_set_dir(IMU_INT1, false);
-    gpio_init(IMU_INT2);
-    gpio_set_dir(IMU_INT2, false);
-    gpio_init(IMU_INT3);
-    gpio_set_dir(IMU_INT3, false);
-    gpio_init(IMU_INT4);
-    gpio_set_dir(IMU_INT4, false);
+    gpio_init_mask(
+            (1UL << IMU_INT1) | (1UL << IMU_INT2) | (1UL << IMU_INT3) | (1UL << IMU_INT4));
+    gpio_set_dir_in_masked(
+            (1UL << IMU_INT1) | (1UL << IMU_INT2) | (1UL << IMU_INT3) | (1UL << IMU_INT4));
 
     // SPI
     gpio_init(IMU_ACCELEROMETER_CS_N);
@@ -105,23 +147,17 @@ void setup_io() {
     gpio_set_function(IMU_LED_SPI_SCK, GPIO_FUNC_SPI);
 
     // Motors
-    gpio_init(MOTOR_A_IN1);
-    gpio_set_dir(MOTOR_A_IN1, true);
-    gpio_put(MOTOR_A_IN1, false);
-    gpio_init(MOTOR_A_IN2);
-    gpio_set_dir(MOTOR_A_IN2, true);
-    gpio_put(MOTOR_A_IN2, false);
-    gpio_init(MOTOR_B_IN1);
-    gpio_set_dir(MOTOR_B_IN1, true);
-    gpio_put(MOTOR_B_IN1, false);
-    gpio_init(MOTOR_B_IN2);
-    gpio_set_dir(MOTOR_B_IN2, true);
-    gpio_put(MOTOR_B_IN2, false);
+    gpio_init_mask(
+        (1UL << MOTOR_A_IN1) | (1UL << MOTOR_A_IN2) | (1UL << MOTOR_B_IN1) | (1UL << MOTOR_B_IN2));
+    gpio_set_dir_out_masked(
+        (1UL << MOTOR_A_IN1) | (1UL << MOTOR_A_IN2) | (1UL << MOTOR_B_IN1) | (1UL << MOTOR_B_IN2));
+    gpio_put_masked(
+        (1UL << MOTOR_A_IN1) | (1UL << MOTOR_A_IN2) | (1UL << MOTOR_B_IN1) | (1UL << MOTOR_B_IN2),
+        0UL);
 
     gpio_set_function(MOTOR_A_PWM, GPIO_FUNC_PWM);
     gpio_set_function(MOTOR_B_PWM, GPIO_FUNC_PWM);
 
-    // at 12-bit PWM, 125 MHz sysclk provides ~30.5 KHz PWM
     pwm_set_wrap(pwm_gpio_to_slice_num(MOTOR_A_PWM), 4095);
     pwm_set_wrap(pwm_gpio_to_slice_num(MOTOR_B_PWM), 4095);
     pwm_set_chan_level(pwm_gpio_to_slice_num(MOTOR_A_PWM), pwm_gpio_to_channel(MOTOR_A_PWM), 0);
@@ -162,18 +198,7 @@ void wait_for_release() {
     }
 }
 
-int main() {
-    setup_io();
-
-    cyw43_arch_init();
-    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 1);
-    stdio_init_all();
-
-    // button press to start message
-    wait_for_press();
-    wait_for_release();
-    printf("Charging: %s\n", gpio_get(BATTERY_CHARGER_CHG_N) ? "no" : "yes");
-
+void core1_entry() {
     while (1) {
         printf("press to turn on motors\n");
         wait_for_press();
@@ -196,6 +221,47 @@ int main() {
                 (1UL << MOTOR_A_IN1) | (1UL << MOTOR_B_IN2));
         pwm_set_chan_level(pwm_gpio_to_slice_num(MOTOR_A_PWM), pwm_gpio_to_channel(MOTOR_A_PWM), 0);
         pwm_set_chan_level(pwm_gpio_to_slice_num(MOTOR_B_PWM), pwm_gpio_to_channel(MOTOR_B_PWM), 0);
+    }
+}
+
+int main() {
+    cyw43_arch_init();
+    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 1);
+    stdio_init_all();
+
+    setup_io();
+    init_leds();
+
+    // button press to start system
+    wait_for_press();
+    wait_for_release();
+    multicore_launch_core1(core1_entry);
+
+    // Debug shit
+    printf("Charging: %s\n", gpio_get(BATTERY_CHARGER_CHG_N) ? "no" : "yes");
+    printf("Dumping LED controller registers:\n");
+    dump_registers();
+
+    // start adc
+    //adc_fifo_setup(true, false, 1, false, false);
+    //adc_set_clkdiv(0);
+    //adc_run(true);
+
+    while (1) {
+        uint16_t samples[16] = {0};
+        for (int i = 0; i < 16; i++) {
+            set_led(i);
+            set_led_mux(i);
+            sleep_us(100);
+            samples[i] = adc_read();
+        }
+        off_leds();
+
+        printf("samples = {");
+        for (int i = 0; i < 16; i++) {
+            printf("%u, ", samples[i]);
+        }
+        printf("}\n");
     }
     return 0;
 }
