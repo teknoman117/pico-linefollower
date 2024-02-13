@@ -198,29 +198,35 @@ void wait_for_release() {
     }
 }
 
+volatile float shared_heading = 0.f;
+volatile bool failed = false;
+
 void core1_entry() {
     while (1) {
-        printf("press to turn on motors\n");
-        wait_for_press();
-        wait_for_release();
-
-        // turn on motors
+        float heading = shared_heading;
+        uint16_t left_speed = 0;
+        uint16_t right_speed = 0;
+        if (heading < 0.f) {
+            right_speed = 400;
+            left_speed = 400 + MAX(5.f * heading, -400.f);
+        } else {
+            right_speed = 400 - MIN(5.f * heading, 400.f);
+            left_speed = 400;
+        }
         gpio_put_masked(
                 (1UL << MOTOR_A_IN1) | (1UL << MOTOR_A_IN2) | (1UL << MOTOR_B_IN1) | (1UL << MOTOR_B_IN2),
                 (1UL << MOTOR_A_IN1) | (1UL << MOTOR_B_IN2));
-        pwm_set_chan_level(pwm_gpio_to_slice_num(MOTOR_A_PWM), pwm_gpio_to_channel(MOTOR_A_PWM), 310);
-        pwm_set_chan_level(pwm_gpio_to_slice_num(MOTOR_B_PWM), pwm_gpio_to_channel(MOTOR_B_PWM), 310);
+        pwm_set_chan_level(pwm_gpio_to_slice_num(MOTOR_A_PWM), pwm_gpio_to_channel(MOTOR_A_PWM), left_speed);
+        pwm_set_chan_level(pwm_gpio_to_slice_num(MOTOR_B_PWM), pwm_gpio_to_channel(MOTOR_B_PWM), right_speed);
+        printf("heading = %0.1f, left = %u, right = %u\n", heading, left_speed, right_speed);
 
-        printf("press to turn off motors\n");
-        wait_for_press();
-        wait_for_release();
-
-        // turn off motors
-        gpio_put_masked(
-                (1UL << MOTOR_A_IN1) | (1UL << MOTOR_A_IN2) | (1UL << MOTOR_B_IN1) | (1UL << MOTOR_B_IN2),
-                (1UL << MOTOR_A_IN1) | (1UL << MOTOR_B_IN2));
-        pwm_set_chan_level(pwm_gpio_to_slice_num(MOTOR_A_PWM), pwm_gpio_to_channel(MOTOR_A_PWM), 0);
-        pwm_set_chan_level(pwm_gpio_to_slice_num(MOTOR_B_PWM), pwm_gpio_to_channel(MOTOR_B_PWM), 0);
+        if (failed) {
+            gpio_put_masked(
+                    (1UL << MOTOR_A_IN1) | (1UL << MOTOR_A_IN2) | (1UL << MOTOR_B_IN1) | (1UL << MOTOR_B_IN2),
+                    (1UL << MOTOR_A_IN1) | (1UL << MOTOR_A_IN2) | (1UL << MOTOR_B_IN1) | (1UL << MOTOR_B_IN2));
+            wait_for_press();
+            wait_for_release();
+        }
     }
 }
 
@@ -307,17 +313,27 @@ int main() {
         float heading = 0.f;
         read_sensors(samples);
 
+        int nonwhite = 0;
         for (int i = 0; i < 16; i++) {
             fsamples[i] = (float) (samples[i] - minimums[i]) * scaling[i];
             fsamples[i] = 1.f - MAX(MIN(1.f, fsamples[i]), 0.f);
             heading += fsamples[i] * weights[i];
+            if (fsamples[i] < 0.25f) {
+                nonwhite++;
+            }
+        }
+        shared_heading = heading;
+        if (nonwhite == 16) {
+            failed = true;
+        } else {
+            failed = false;
         }
 
-        printf("heading = %0.1f, samples = {", heading);
+        /*printf("heading = %0.1f, samples = {", heading);
         for (int i = 0; i < 16; i++) {
             printf("%0.1f, ", fsamples[i]);
         }
-        printf("}\n");
+        printf("}\n");*/
     }
     return 0;
 }
