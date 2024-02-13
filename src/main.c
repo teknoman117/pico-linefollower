@@ -224,6 +224,16 @@ void core1_entry() {
     }
 }
 
+void read_sensors(uint16_t *samples) {
+    for (int i = 0; i < 16; i++) {
+        set_led(i);
+        set_led_mux(i);
+        sleep_us(100);
+        samples[i] = adc_read();
+    }
+    off_leds();
+}
+
 int main() {
     cyw43_arch_init();
     cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 1);
@@ -235,7 +245,6 @@ int main() {
     // button press to start system
     wait_for_press();
     wait_for_release();
-    multicore_launch_core1(core1_entry);
 
     // Debug shit
     printf("Charging: %s\n", gpio_get(BATTERY_CHARGER_CHG_N) ? "no" : "yes");
@@ -244,22 +253,69 @@ int main() {
 
     // start adc
     //adc_fifo_setup(true, false, 1, false, false);
-    //adc_set_clkdiv(0);
+    adc_set_clkdiv(0);
     //adc_run(true);
 
-    while (1) {
-        uint16_t samples[16] = {0};
-        for (int i = 0; i < 16; i++) {
-            set_led(i);
-            set_led_mux(i);
-            sleep_us(100);
-            samples[i] = adc_read();
-        }
-        off_leds();
+    uint16_t samples[16];
+    uint16_t minimums[16];
+    uint16_t maximums[16];
 
-        printf("samples = {");
+    float fsamples[16];
+    float scaling[16];
+
+    printf("Place on white and press button\n");
+    wait_for_press();
+    wait_for_release();
+    read_sensors(minimums);
+    for (int i = 1; i < 1000; i++) {
+        read_sensors(samples);
+        for (int j = 0; j < 16; j++) {
+            if (samples[j] > minimums[j]) {
+                minimums[j] = samples[j];
+            }
+        }
+    }
+
+    printf("Place on black and press button\n");
+    wait_for_press();
+    wait_for_release();
+    read_sensors(maximums);
+    for (int i = 1; i < 1000; i++) {
+        read_sensors(samples);
+        for (int j = 0; j < 16; j++) {
+            if (samples[j] < maximums[j]) {
+                maximums[j] = samples[j];
+            }
+        }
+    }
+
+    for (int i = 0; i < 16; i++) {
+        scaling[i] = 1.f / (float) (maximums[i] - minimums[i]);
+    }
+
+    // motor management on the other core
+    printf("Press to start program\n");
+    wait_for_press();
+    wait_for_release();
+    multicore_launch_core1(core1_entry);
+
+    const float weights[16] = {
+        0.f, -48.f, -24.f, -12.f, -6.f, -3.f, -2.f, -1.f,
+        1.f, 2.f, 3.f, 6.f, 12.f, 24.f, 48.f, 0.f
+    };
+    while (1) {
+        float heading = 0.f;
+        read_sensors(samples);
+
         for (int i = 0; i < 16; i++) {
-            printf("%u, ", samples[i]);
+            fsamples[i] = (float) (samples[i] - minimums[i]) * scaling[i];
+            fsamples[i] = 1.f - MAX(MIN(1.f, fsamples[i]), 0.f);
+            heading += fsamples[i] * weights[i];
+        }
+
+        printf("heading = %0.1f, samples = {", heading);
+        for (int i = 0; i < 16; i++) {
+            printf("%0.1f, ", fsamples[i]);
         }
         printf("}\n");
     }
