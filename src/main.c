@@ -353,9 +353,9 @@ int main() {
     wait_for_release();
     multicore_launch_core1(core1_entry);
 
-    const float Kp = 700.f;
-    const float Ki = 0.000f;
-    const float Kd = 0.000f;
+    const float Kp = 150.f;
+    const float Ki = 0.100f;
+    const float Kd = 2000.000f;
 
     float heading = 0.f;
     float previousHeading = 0.f;
