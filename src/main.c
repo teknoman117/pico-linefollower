@@ -198,76 +198,24 @@ void wait_for_release() {
     }
 }
 
-volatile float shared_heading = 0.f;
+uint16_t minimums[16] = {0};
+uint16_t maximums[16] = {0};
+float scaling[16] = {0};
+
 volatile bool failed = false;
-
-void core1_entry() {
-    while (1) {
-        float heading = shared_heading;
-        uint16_t left_speed = 0;
-        uint16_t right_speed = 0;
-        if (heading < 0.f) {
-            right_speed = 400;
-            left_speed = 400 + MAX(5.f * heading, -400.f);
-        } else {
-            right_speed = 400 - MIN(5.f * heading, 400.f);
-            left_speed = 400;
-        }
-        gpio_put_masked(
-                (1UL << MOTOR_A_IN1) | (1UL << MOTOR_A_IN2) | (1UL << MOTOR_B_IN1) | (1UL << MOTOR_B_IN2),
-                (1UL << MOTOR_A_IN1) | (1UL << MOTOR_B_IN2));
-        pwm_set_chan_level(pwm_gpio_to_slice_num(MOTOR_A_PWM), pwm_gpio_to_channel(MOTOR_A_PWM), left_speed);
-        pwm_set_chan_level(pwm_gpio_to_slice_num(MOTOR_B_PWM), pwm_gpio_to_channel(MOTOR_B_PWM), right_speed);
-        printf("heading = %0.1f, left = %u, right = %u\n", heading, left_speed, right_speed);
-
-        if (failed) {
-            gpio_put_masked(
-                    (1UL << MOTOR_A_IN1) | (1UL << MOTOR_A_IN2) | (1UL << MOTOR_B_IN1) | (1UL << MOTOR_B_IN2),
-                    (1UL << MOTOR_A_IN1) | (1UL << MOTOR_A_IN2) | (1UL << MOTOR_B_IN1) | (1UL << MOTOR_B_IN2));
-            wait_for_press();
-            wait_for_release();
-        }
-    }
-}
 
 void read_sensors(uint16_t *samples) {
     for (int i = 0; i < 16; i++) {
         set_led(i);
         set_led_mux(i);
-        sleep_us(100);
+        sleep_us(62);
         samples[i] = adc_read();
     }
     off_leds();
 }
 
-int main() {
-    cyw43_arch_init();
-    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 1);
-    stdio_init_all();
-
-    setup_io();
-    init_leds();
-
-    // button press to start system
-    wait_for_press();
-    wait_for_release();
-
-    // Debug shit
-    printf("Charging: %s\n", gpio_get(BATTERY_CHARGER_CHG_N) ? "no" : "yes");
-    printf("Dumping LED controller registers:\n");
-    dump_registers();
-
-    // start adc
-    //adc_fifo_setup(true, false, 1, false, false);
-    adc_set_clkdiv(0);
-    //adc_run(true);
-
+void calibrate_sensors() {
     uint16_t samples[16];
-    uint16_t minimums[16];
-    uint16_t maximums[16];
-
-    float fsamples[16];
-    float scaling[16];
 
     printf("Place on white and press button\n");
     wait_for_press();
@@ -298,6 +246,106 @@ int main() {
     for (int i = 0; i < 16; i++) {
         scaling[i] = 1.f / (float) (maximums[i] - minimums[i]);
     }
+}
+
+float read_line() {
+    uint16_t samples[16];
+    read_sensors(samples);
+
+    float fsamples[16];
+    int dark = 0;
+    for (int i = 0; i < 16; i++) {
+        fsamples[i] = (float) (samples[i] - minimums[i]) * scaling[i];
+        fsamples[i] = 1.f - MAX(MIN(1.f, fsamples[i]), 0.f);
+
+        if (fsamples[i] < 0.25) {
+            dark++;
+        }
+    }
+
+    // if all sensors are dark, we're off the line
+    if (dark == 16) {
+        failed = true;
+    }
+
+    // find the left bound of the line
+    int lpos = 1;
+    if (fsamples[0] >= 0.33f) {
+        // advance past marker line
+        for (; lpos < 15; lpos++) {
+            if (fsamples[lpos] < 0.16f) {
+                break;
+            }
+        }
+    }
+    for (; lpos < 15; lpos++) {
+        if (fsamples[lpos] >= 0.16f) {
+            break;
+        }
+    }
+
+    // find the right bound of the line
+    int rpos = 14;
+    if (fsamples[15] >= 0.33f) {
+        // advance past marker line
+        for (; rpos > 0; rpos--) {
+            if (fsamples[rpos] < 0.16f) {
+                break;
+            }
+        }
+    }
+    for (; rpos > 0; rpos--) {
+        if (fsamples[rpos] >= 0.16f) {
+            break;
+        }
+    }
+
+    float lposf = (1.f - fsamples[lpos]) + (float) lpos - 8.f;
+    float rposf = (float) rpos - (1.f - fsamples[rpos]) - 7.f;
+    float heading = (lposf + rposf) / 2.f;
+
+    /*printf("heading = %0.2f, samples = {", heading);
+    for (int i = 0; i < 16; i++) {
+        printf("%0.1f, ", fsamples[i]);
+    }
+    printf("}\n");*/
+
+    return heading;
+}
+
+void core1_entry() {
+    while (1) {
+        if (failed) {
+            wait_for_press();
+            wait_for_release();
+            failed = false;
+        }
+    }
+}
+
+int main() {
+    cyw43_arch_init();
+    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 1);
+    stdio_init_all();
+
+    setup_io();
+    init_leds();
+
+    // button press to start system
+    wait_for_press();
+    wait_for_release();
+
+    // Debug shit
+    printf("Charging: %s\n", gpio_get(BATTERY_CHARGER_CHG_N) ? "no" : "yes");
+    printf("Dumping LED controller registers:\n");
+    dump_registers();
+
+    // start adc
+    //adc_fifo_setup(true, false, 1, false, false);
+    adc_set_clkdiv(0);
+    //adc_run(true);
+
+    calibrate_sensors();
 
     // motor management on the other core
     printf("Press to start program\n");
@@ -305,35 +353,52 @@ int main() {
     wait_for_release();
     multicore_launch_core1(core1_entry);
 
-    const float weights[16] = {
-        0.f, -48.f, -24.f, -12.f, -6.f, -3.f, -2.f, -1.f,
-        1.f, 2.f, 3.f, 6.f, 12.f, 24.f, 48.f, 0.f
-    };
-    while (1) {
-        float heading = 0.f;
-        read_sensors(samples);
+    const float Kp = 700.f;
+    const float Ki = 0.000f;
+    const float Kd = 0.000f;
 
-        int nonwhite = 0;
-        for (int i = 0; i < 16; i++) {
-            fsamples[i] = (float) (samples[i] - minimums[i]) * scaling[i];
-            fsamples[i] = 1.f - MAX(MIN(1.f, fsamples[i]), 0.f);
-            heading += fsamples[i] * weights[i];
-            if (fsamples[i] < 0.25f) {
-                nonwhite++;
+    float heading = 0.f;
+    float previousHeading = 0.f;
+    float I = 0.f;
+
+    while (1) {
+        float heading = read_line();
+        uint16_t left_speed = 0;
+        uint16_t right_speed = 0;
+
+        // output power calculations to motors
+        if (!failed) {
+            I = I + heading;
+            float D = heading - previousHeading;
+            float output = heading * Kp + I * Ki + D * Kd;
+            previousHeading = heading;
+
+            //printf("P = %0.2f, I = MAX%0.2f, D = %0.2f, output = %0.2f\n", heading, I, D, output);
+
+            if (output > 0) {
+                left_speed = 350;
+                right_speed = MAX(MIN(350, 350.f - output), 0);
+            } else {
+                left_speed = MAX(MIN(350, 350.f + output), 0);
+                right_speed = 350;
             }
         }
-        shared_heading = heading;
-        if (nonwhite == 16) {
-            failed = true;
+
+        if (left_speed > 0) {
+            gpio_put_masked((1UL << MOTOR_A_IN1) | (1UL << MOTOR_A_IN2), (1UL << MOTOR_A_IN1));
+            pwm_set_chan_level(pwm_gpio_to_slice_num(MOTOR_A_PWM), pwm_gpio_to_channel(MOTOR_A_PWM), left_speed);
         } else {
-            failed = false;
+            gpio_put_masked((1UL << MOTOR_A_IN1) | (1UL << MOTOR_A_IN2), (1UL << MOTOR_A_IN1) | (1UL << MOTOR_A_IN2));
+            pwm_set_chan_level(pwm_gpio_to_slice_num(MOTOR_A_PWM), pwm_gpio_to_channel(MOTOR_A_PWM), 0);
         }
 
-        /*printf("heading = %0.1f, samples = {", heading);
-        for (int i = 0; i < 16; i++) {
-            printf("%0.1f, ", fsamples[i]);
+        if (right_speed > 0) {
+            gpio_put_masked((1UL << MOTOR_B_IN1) | (1UL << MOTOR_B_IN2), (1UL << MOTOR_B_IN2));
+            pwm_set_chan_level(pwm_gpio_to_slice_num(MOTOR_B_PWM), pwm_gpio_to_channel(MOTOR_B_PWM), right_speed);
+        } else {
+            gpio_put_masked((1UL << MOTOR_B_IN1) | (1UL << MOTOR_B_IN2), (1UL << MOTOR_B_IN1) | (1UL << MOTOR_B_IN2));
+            pwm_set_chan_level(pwm_gpio_to_slice_num(MOTOR_B_PWM), pwm_gpio_to_channel(MOTOR_B_PWM), 0);
         }
-        printf("}\n");*/
     }
     return 0;
 }
