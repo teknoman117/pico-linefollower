@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <math.h>
 
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"
@@ -8,6 +9,15 @@
 #include "hardware/pwm.h"
 #include "hardware/spi.h"
 #include "hardware/timer.h"
+
+struct blob {
+    float centroid;
+    float lposf;
+    float rposf;
+    int lpos;
+    int rpos;
+    int id;
+};
 
 // Define the pins in the robot
 const uint LED_MUX_S0 = 2;
@@ -248,68 +258,121 @@ void calibrate_sensors() {
     }
 }
 
-float read_line() {
-    uint16_t samples[16];
-    read_sensors(samples);
+struct blob previousBlobs[8] = {0};
+int previousCount = 0;
+int tracked_id = -1;
+int next_id = 0;
 
+// find the closest existing blob to the provided centroid
+int find_candidate(struct blob *blobs, int count, float centroid) {
+    float min = 100.f;
+    int idx = -1;
+
+    for (int i = 0; i < count; i++) {
+        float distance = fabsf(blobs[i].centroid - centroid);
+        if (distance < 2.f && blobs[i].id != -1) {
+            if (distance < min) {
+                min = distance;
+                idx = i;
+            }
+        }
+    }
+
+    return idx;
+}
+
+float read_line() {
+    uint16_t state = 0;
+    uint16_t samples[16];
     float fsamples[16];
-    int dark = 0;
+
+    read_sensors(samples);
     for (int i = 0; i < 16; i++) {
+        // generate the floating point sample
         fsamples[i] = (float) (samples[i] - minimums[i]) * scaling[i];
         fsamples[i] = 1.f - MAX(MIN(1.f, fsamples[i]), 0.f);
 
-        if (fsamples[i] < 0.25) {
-            dark++;
+        // generate the binary sample
+        if (fsamples[i] >= 0.16f) {
+            state |= (1U << i);
         }
     }
 
     // if all sensors are dark, we're off the line
-    if (dark == 16) {
+    if (!state) {
         failed = true;
+        return 0.f;
     }
 
-    // find the left bound of the line
-    int lpos = 1;
-    if (fsamples[0] >= 0.33f) {
-        // advance past marker line
-        for (; lpos < 15; lpos++) {
-            if (fsamples[lpos] < 0.16f) {
-                break;
+    // find blobs
+    struct blob blobs[8] = {0};
+    bool on_blob = false;
+    int id = -1;
+
+    for (int i = 1; i < 15; i++) {
+        bool on = (state >> i) & 1U;
+        if (on) {
+            if (on_blob) {
+                blobs[id].rpos = i;
+            } else {
+                // rising edge
+                id++;
+                blobs[id].lpos = blobs[id].rpos = i;
+                on_blob = true;
             }
-        }
-    }
-    for (; lpos < 15; lpos++) {
-        if (fsamples[lpos] >= 0.16f) {
-            break;
-        }
-    }
-
-    // find the right bound of the line
-    int rpos = 14;
-    if (fsamples[15] >= 0.33f) {
-        // advance past marker line
-        for (; rpos > 0; rpos--) {
-            if (fsamples[rpos] < 0.16f) {
-                break;
-            }
-        }
-    }
-    for (; rpos > 0; rpos--) {
-        if (fsamples[rpos] >= 0.16f) {
-            break;
+        } else if (on_blob) {
+            // falling edge
+            on_blob = false;
         }
     }
 
-    float lposf = (1.f - fsamples[lpos]) + (float) lpos - 8.f;
-    float rposf = (float) rpos - (1.f - fsamples[rpos]) - 7.f;
-    float heading = (lposf + rposf) / 2.f;
+    float heading = 0.f;
+    bool heading_assigned = false;
+    for (int i = 0; i <= id; i++) {
+        // compute the left and right bounds, adjusted for measured reflectance
+        blobs[i].lposf = blobs[i].lpos;
+        blobs[i].rposf = blobs[i].rpos;
+        if (blobs[i].lpos != blobs[i].rpos) {
+            blobs[i].lposf += (1.f - fsamples[blobs[i].lpos]);
+            blobs[i].rposf -= (1.f - fsamples[blobs[i].rpos]);
+        }
 
-    /*printf("heading = %0.2f, samples = {", heading);
-    for (int i = 0; i < 16; i++) {
-        printf("%0.1f, ", fsamples[i]);
+        // compute the centroid of the blob
+        blobs[i].centroid = (blobs[i].lposf + blobs[i].rposf) * 0.5f;
+        blobs[i].centroid -= 7.5f;
+
+        // allocate an id for the blob
+        int idx = find_candidate(previousBlobs, previousCount, blobs[i].centroid);
+        if (idx == -1) {
+            blobs[i].id = next_id++;
+        } else {
+            blobs[i].id = previousBlobs[idx].id;
+            previousBlobs[idx].id = -1;
+        }
+
+        // if this is the tracked blob, store the heading
+        if (tracked_id != -1 && tracked_id == blobs[i].id) {
+            heading = blobs[i].centroid;
+            heading_assigned = true;
+        }
     }
-    printf("}\n");*/
 
+    // if we haven't assigned a blob, just take the middle one
+    if (!heading_assigned) {
+        int idx = (id + 1) / 2;
+        tracked_id = blobs[idx].id;
+        heading = blobs[idx].centroid;
+    }
+
+    // print blobs
+    /*printf("blobs: ");
+    for (int i = 0; i <= id; i++) {
+        printf("%d: %0.2f%s, ", blobs[i].id, blobs[i].centroid, ((tracked_id == blobs[i].id) ? " [tracked]" : ""));
+    }
+    printf("\n");*/
+
+    memcpy(previousBlobs, blobs, sizeof blobs);
+    previousCount = id + 1;
     return heading;
 }
 
