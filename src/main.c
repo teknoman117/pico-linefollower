@@ -416,9 +416,9 @@ int main() {
     wait_for_release();
     multicore_launch_core1(core1_entry);
 
-    const float Kp = 150.f;
-    const float Ki = 0.100f;
-    const float Kd = 2000.000f;
+    const float Kp = 250.f;
+    const float Ki = 0.250f;
+    const float Kd = 40000.000f;
 
     float heading = 0.f;
     float previousHeading = 0.f;
@@ -436,14 +436,12 @@ int main() {
             float output = heading * Kp + I * Ki + D * Kd;
             previousHeading = heading;
 
-            //printf("P = %0.2f, I = MAX%0.2f, D = %0.2f, output = %0.2f\n", heading, I, D, output);
-
             if (output > 0) {
-                left_speed = 350;
-                right_speed = MAX(MIN(350, 350.f - output), 0);
+                left_speed = 850;
+                right_speed = MAX(MIN(850, 850.f - output), 0);
             } else {
-                left_speed = MAX(MIN(350, 350.f + output), 0);
-                right_speed = 350;
+                left_speed = MAX(MIN(850, 850.f + output), 0);
+                right_speed = 850;
             }
         }
 
