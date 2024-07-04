@@ -263,6 +263,17 @@ int previousCount = 0;
 int tracked_id = -1;
 int next_id = 0;
 
+int tick_marks = 0;
+
+bool track_sensor = false;
+bool course_sensor = false;
+
+bool track_sensor_edge = false;
+bool course_sensor_edge = false;
+
+bool track_sensor_flag = false;
+bool course_sensor_flag = false;
+
 // find the closest existing blob to the provided centroid
 int find_candidate(struct blob *blobs, int count, float centroid) {
     float min = 100.f;
@@ -301,6 +312,12 @@ float read_line() {
     // if all sensors are dark, we're off the line
     if (!state) {
         failed = true;
+        track_sensor = false;
+        course_sensor = false;
+        track_sensor_edge = false;
+        course_sensor_edge = false;
+        track_sensor_flag = false;
+        course_sensor_flag = false;
         return 0.f;
     }
 
@@ -364,6 +381,48 @@ float read_line() {
         heading = blobs[idx].centroid;
     }
 
+    // track sensor falling edge
+    if (fsamples[0] < 0.16f && track_sensor) {
+        track_sensor = false;
+
+        if (track_sensor_edge) {
+            track_sensor_edge = false;
+            track_sensor_flag = true;
+        }
+    }
+
+    // course sensor falling edge
+    if (fsamples[15] < 0.16f && course_sensor) {
+        course_sensor = false;
+
+        if (course_sensor_edge) {
+            course_sensor_edge = false;
+            course_sensor_flag = true;
+        }
+    }
+
+    // track sensor rising edge
+    if (fsamples[0] > 0.33f && !track_sensor) {
+        track_sensor = true;
+
+        if (course_sensor_edge) {
+            course_sensor_edge = false;
+        } else {
+            track_sensor_edge = true;
+        }
+    }
+
+    // course sensor rising edge
+    if (fsamples[15] > 0.33f && !course_sensor) {
+        course_sensor = true;
+
+        if (track_sensor_edge) {
+            track_sensor_edge = false;
+        } else {
+            course_sensor_edge = true;
+        }
+    }
+
     // print blobs
     /*printf("blobs: ");
     for (int i = 0; i <= id; i++) {
@@ -373,7 +432,7 @@ float read_line() {
 
     memcpy(previousBlobs, blobs, sizeof blobs);
     previousCount = id + 1;
-    return heading;
+    return heading / 6.5f;
 }
 
 void core1_entry() {
@@ -382,6 +441,8 @@ void core1_entry() {
             wait_for_press();
             wait_for_release();
             failed = false;
+
+            printf("tick marks: %d\n", tick_marks);
         }
     }
 }
@@ -416,18 +477,41 @@ int main() {
     wait_for_release();
     multicore_launch_core1(core1_entry);
 
-    const float Kp = 250.f;
-    const float Ki = 0.250f;
-    const float Kd = 40000.000f;
+    const float POWER = 850.f;
+
+    const float Kp =    2.000f;
+    const float Ki =    0.000f;
+    const float Kd = 330.0000f;
 
     float heading = 0.f;
     float previousHeading = 0.f;
     float I = 0.f;
 
+    bool track_started = false;
+
     while (1) {
         float heading = read_line();
         uint16_t left_speed = 0;
         uint16_t right_speed = 0;
+
+        // track sensor checks
+        if (track_sensor_flag) {
+            if (track_started) {
+                // TODO: we've just completed the track, this will stop us
+                failed = true;
+                track_started = false;
+            } else {
+                track_started = true;
+                tick_marks = 0;
+            }
+
+            track_sensor_flag = false;
+        }
+
+        if (course_sensor_flag) {
+            tick_marks++;
+            course_sensor_flag = false;
+        }
 
         // output power calculations to motors
         if (!failed) {
@@ -437,11 +521,11 @@ int main() {
             previousHeading = heading;
 
             if (output > 0) {
-                left_speed = 850;
-                right_speed = MAX(MIN(850, 850.f - output), 0);
+                left_speed = POWER;
+                right_speed = POWER * MAX(1.f - output, 0.f);
             } else {
-                left_speed = MAX(MIN(850, 850.f + output), 0);
-                right_speed = 850;
+                left_speed = POWER * MAX(1.f + output, 0.f);
+                right_speed = POWER;
             }
         }
 
