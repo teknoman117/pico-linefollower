@@ -1,0 +1,5 @@
+(fp_lib_table
+  (version 7)
+  (lib (name "Package_LGA-2")(type "KiCad")(uri "/home/nlewis/Sources/kicad/kicad-footprints/Package_LGA.pretty")(options "")(descr ""))
+  (lib (name "RPi")(type "KiCad")(uri "${KIPRJMOD}/RPi.pretty")(options "")(descr ""))
+)

@@ -1,0 +1,3 @@
+Model retrieved from: https://pip.raspberrypi.com/categories/686-raspberry-pi-pico-w/documents/RP-008318-DS/PicoW-step.zip
+
+Assuming copyright of Raspberry Pi Foundation
